@@ -30,8 +30,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./app/
 COPY --from=frontend /build/dist ./frontend/dist
 
-# Railway injects $PORT at runtime; default to 8000 for local `docker run`
-ENV PORT=8000
 EXPOSE 8000
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# The port is read from $PORT inside app/server.py. Passing it on the command
+# line instead would break under any runner that starts the container without
+# a shell to expand the variable.
+CMD ["python", "-m", "app.server"]
