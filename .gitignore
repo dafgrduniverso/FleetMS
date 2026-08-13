@@ -1,17 +1,18 @@
-# Python cache
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+venv/
 
-# Local AI / Tool state
-.claude/
-
-# Runtime uploads & personal notes
-app/uploads/
-notes.docx
-
-# Secrets (Double-check that your actual .env is ignored)
+# Local database and secrets
+*.db
+*.sqlite3
 .env
-keys.txt
 
-#local db
-fleet.db
+# Node
+node_modules/
+frontend/dist/
+
+# Editors / OS
+.DS_Store
+*.tsbuildinfo
