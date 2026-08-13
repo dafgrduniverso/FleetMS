@@ -1,138 +1,115 @@
 """
-Driver profile routes.
-A Driver profile is an extension of a User account with license info.
+Driver API.
+
+A driver profile extends a user account with licence details.
 """
 
-from pathlib import Path
-
-from fastapi import APIRouter, Depends, Form, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user, require_roles
+from app.auth import require_roles
 from app.database import get_db
 from app.models import Driver, Role, User
+from app.schemas import DriverCreate, DriverOut, DriverUpdate, UserOut
 
-router = APIRouter(prefix="/drivers")
-_TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
-templates = Jinja2Templates(directory=str(_TEMPLATE_DIR))
+router = APIRouter(prefix="/api/drivers", tags=["drivers"])
 
 MANAGERS = (Role.ADMIN, Role.FLEET_MANAGER)
 
 
-@router.get("", response_class=HTMLResponse)
+def _get_or_404(driver_id: int, db: Session) -> Driver:
+    driver = db.query(Driver).filter(Driver.id == driver_id).first()
+    if not driver:
+        raise HTTPException(status_code=404, detail="Driver not found.")
+    return driver
+
+
+@router.get("", response_model=list[DriverOut])
 def list_drivers(
-    request: Request,
     current_user: User = Depends(require_roles(*MANAGERS, Role.FINANCE)),
     db: Session = Depends(get_db),
 ):
-    drivers = (
+    return (
         db.query(Driver)
         .join(User, Driver.user_id == User.id)
         .order_by(User.name)
         .all()
     )
-    return templates.TemplateResponse(
-        "drivers/list.html",
-        {"request": request, "user": current_user, "drivers": drivers},
-    )
 
 
-@router.get("/new", response_class=HTMLResponse)
-def new_driver_form(
-    request: Request,
+@router.get("/eligible-users", response_model=list[UserOut])
+def eligible_users(
     current_user: User = Depends(require_roles(*MANAGERS)),
     db: Session = Depends(get_db),
 ):
-    # Only users without a driver profile can be assigned one
-    existing_driver_user_ids = {d.user_id for d in db.query(Driver).all()}
-    eligible_users = (
-        db.query(User)
-        .filter(User.is_active == True, ~User.id.in_(existing_driver_user_ids))
-        .order_by(User.name)
-        .all()
-    )
-    return templates.TemplateResponse(
-        "drivers/form.html",
-        {
-            "request": request,
-            "user": current_user,
-            "driver": None,
-            "eligible_users": eligible_users,
-        },
-    )
+    """Active users who don't already have a driver profile."""
+    taken = {d.user_id for d in db.query(Driver).all()}
+    query = db.query(User).filter(User.is_active == True)
+    if taken:
+        query = query.filter(~User.id.in_(taken))
+    return query.order_by(User.name).all()
 
 
-@router.post("/new")
+@router.post("", response_model=DriverOut, status_code=status.HTTP_201_CREATED)
 def create_driver(
-    user_id: int = Form(...),
-    license_number: str = Form(...),
-    license_expiry: str = Form(...),
-    notes: str = Form(""),
+    payload: DriverCreate,
     current_user: User = Depends(require_roles(*MANAGERS)),
     db: Session = Depends(get_db),
 ):
-    from datetime import date
-    driver = Driver(
-        user_id=user_id,
-        license_number=license_number.strip(),
-        license_expiry=date.fromisoformat(license_expiry),
-        notes=notes or None,
-    )
+    if not db.query(User).filter(User.id == payload.user_id).first():
+        raise HTTPException(status_code=404, detail="User not found.")
+    if db.query(Driver).filter(Driver.user_id == payload.user_id).first():
+        raise HTTPException(status_code=400, detail="That user already has a driver profile.")
+
+    licence = payload.license_number.strip()
+    if db.query(Driver).filter(Driver.license_number == licence).first():
+        raise HTTPException(status_code=400, detail="That licence number is already registered.")
+
+    driver = Driver(**{**payload.model_dump(), "license_number": licence})
     db.add(driver)
     db.commit()
-    return RedirectResponse(url="/drivers", status_code=status.HTTP_302_FOUND)
+    db.refresh(driver)
+    return driver
 
 
-@router.get("/{driver_id}/edit", response_class=HTMLResponse)
-def edit_driver_form(
-    driver_id: int,
-    request: Request,
-    current_user: User = Depends(require_roles(*MANAGERS)),
-    db: Session = Depends(get_db),
-):
-    driver = db.query(Driver).filter(Driver.id == driver_id).first()
-    if not driver:
-        return RedirectResponse(url="/drivers")
-    return templates.TemplateResponse(
-        "drivers/form.html",
-        {
-            "request": request,
-            "user": current_user,
-            "driver": driver,
-            "eligible_users": [driver.user],
-        },
-    )
-
-
-@router.post("/{driver_id}/edit")
+@router.put("/{driver_id}", response_model=DriverOut)
 def update_driver(
     driver_id: int,
-    license_number: str = Form(...),
-    license_expiry: str = Form(...),
-    notes: str = Form(""),
+    payload: DriverUpdate,
     current_user: User = Depends(require_roles(*MANAGERS)),
     db: Session = Depends(get_db),
 ):
-    from datetime import date
-    driver = db.query(Driver).filter(Driver.id == driver_id).first()
-    if driver:
-        driver.license_number = license_number.strip()
-        driver.license_expiry = date.fromisoformat(license_expiry)
-        driver.notes = notes or None
-        db.commit()
-    return RedirectResponse(url="/drivers", status_code=status.HTTP_302_FOUND)
+    driver = _get_or_404(driver_id, db)
+    licence = payload.license_number.strip()
+
+    clash = (
+        db.query(Driver)
+        .filter(Driver.license_number == licence, Driver.id != driver_id)
+        .first()
+    )
+    if clash:
+        raise HTTPException(status_code=400, detail="That licence number is already registered.")
+
+    driver.license_number = licence
+    driver.license_expiry = payload.license_expiry
+    driver.notes = payload.notes
+
+    db.commit()
+    db.refresh(driver)
+    return driver
 
 
-@router.post("/{driver_id}/delete")
+@router.delete("/{driver_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_driver(
     driver_id: int,
     current_user: User = Depends(require_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ):
-    driver = db.query(Driver).filter(Driver.id == driver_id).first()
-    if driver:
-        db.delete(driver)
-        db.commit()
-    return RedirectResponse(url="/drivers", status_code=status.HTTP_302_FOUND)
+    driver = _get_or_404(driver_id, db)
+    if driver.contracts:
+        raise HTTPException(
+            status_code=400,
+            detail="Remove this driver's contracts first.",
+        )
+    db.delete(driver)
+    db.commit()

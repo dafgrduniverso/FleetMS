@@ -1,218 +1,137 @@
 """
-Contract routes.
-Fleet Managers create contracts that assign a vehicle to a driver.
+Contract API.
+
+A contract assigns a vehicle to a driver. Creating one puts the vehicle
+in use; closing one frees it again.
 """
 
-from pathlib import Path
-
-from fastapi import APIRouter, Depends, Form, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_roles
 from app.database import get_db
 from app.models import Contract, ContractStatus, Driver, Role, User, Vehicle, VehicleStatus
+from app.schemas import ContractCreate, ContractOut, ContractUpdate
 
-router = APIRouter(prefix="/contracts")
-_TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
-templates = Jinja2Templates(directory=str(_TEMPLATE_DIR))
+router = APIRouter(prefix="/api/contracts", tags=["contracts"])
 
 MANAGERS = (Role.ADMIN, Role.FLEET_MANAGER)
 
 
-@router.get("", response_class=HTMLResponse)
+def _get_or_404(contract_id: int, db: Session) -> Contract:
+    contract = db.query(Contract).filter(Contract.id == contract_id).first()
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found.")
+    return contract
+
+
+def _validate_parties(vehicle_id: int, driver_id: int, db: Session) -> None:
+    if not db.query(Vehicle).filter(Vehicle.id == vehicle_id).first():
+        raise HTTPException(status_code=404, detail="Vehicle not found.")
+    if not db.query(User).filter(User.id == driver_id).first():
+        raise HTTPException(status_code=404, detail="Driver not found.")
+
+
+@router.get("", response_model=list[ContractOut])
 def list_contracts(
-    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.role in MANAGERS or current_user.role == Role.FINANCE:
-        contracts = db.query(Contract).order_by(Contract.start_date.desc()).all()
-    else:
-        contracts = (
-            db.query(Contract)
-            .filter(Contract.driver_id == current_user.id)
-            .order_by(Contract.start_date.desc())
-            .all()
-        )
-
-    return templates.TemplateResponse(
-        "contracts/list.html",
-        {
-            "request": request,
-            "user": current_user,
-            "contracts": contracts,
-            "statuses": [s.value for s in ContractStatus],
-        },
-    )
+    query = db.query(Contract)
+    if current_user.role not in MANAGERS and current_user.role != Role.FINANCE:
+        query = query.filter(Contract.driver_id == current_user.id)
+    return query.order_by(Contract.start_date.desc()).all()
 
 
-@router.get("/new", response_class=HTMLResponse)
-def new_contract_form(
-    request: Request,
-    current_user: User = Depends(require_roles(*MANAGERS)),
+@router.get("/{contract_id}", response_model=ContractOut)
+def get_contract(
+    contract_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    available_vehicles = (
-        db.query(Vehicle)
-        .filter(Vehicle.status == VehicleStatus.AVAILABLE)
-        .order_by(Vehicle.brand, Vehicle.model)
-        .all()
-    )
-    drivers = (
-        db.query(Driver)
-        .join(User, Driver.user_id == User.id)
-        .filter(User.is_active == True)
-        .order_by(User.name)
-        .all()
-    )
-    return templates.TemplateResponse(
-        "contracts/form.html",
-        {
-            "request": request,
-            "user": current_user,
-            "contract": None,
-            "vehicles": available_vehicles,
-            "drivers": drivers,
-        },
-    )
+    contract = _get_or_404(contract_id, db)
+    if current_user.role == Role.EMPLOYEE and contract.driver_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot view this contract.")
+    return contract
 
 
-@router.post("/new")
+@router.post("", response_model=ContractOut, status_code=status.HTTP_201_CREATED)
 def create_contract(
-    vehicle_id: int = Form(...),
-    driver_id: int = Form(...),
-    start_date: str = Form(...),
-    end_date: str = Form(""),
-    notes: str = Form(""),
+    payload: ContractCreate,
     current_user: User = Depends(require_roles(*MANAGERS)),
     db: Session = Depends(get_db),
 ):
-    from datetime import date
-    # Find driver profile
-    driver_profile = db.query(Driver).filter(Driver.user_id == driver_id).first()
+    _validate_parties(payload.vehicle_id, payload.driver_id, db)
 
+    if payload.end_date and payload.end_date < payload.start_date:
+        raise HTTPException(status_code=400, detail="End date cannot be before the start date.")
+
+    driver_profile = db.query(Driver).filter(Driver.user_id == payload.driver_id).first()
     contract = Contract(
-        vehicle_id=vehicle_id,
-        driver_id=driver_id,
+        **payload.model_dump(),
         driver_profile_id=driver_profile.id if driver_profile else None,
-        start_date=date.fromisoformat(start_date),
-        end_date=date.fromisoformat(end_date) if end_date else None,
-        notes=notes or None,
         created_by_id=current_user.id,
     )
     db.add(contract)
 
-    # Mark vehicle as in use
-    vehicle = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    vehicle = db.query(Vehicle).filter(Vehicle.id == payload.vehicle_id).first()
     if vehicle:
         vehicle.status = VehicleStatus.IN_USE
 
     db.commit()
-    return RedirectResponse(url="/contracts", status_code=status.HTTP_302_FOUND)
+    db.refresh(contract)
+    return contract
 
 
-@router.get("/{contract_id}", response_class=HTMLResponse)
-def contract_detail(
-    contract_id: int,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    contract = db.query(Contract).filter(Contract.id == contract_id).first()
-    if not contract:
-        return RedirectResponse(url="/contracts")
-
-    # Employees can only see their own contracts
-    if current_user.role == Role.EMPLOYEE and contract.driver_id != current_user.id:
-        return RedirectResponse(url="/contracts")
-
-    return templates.TemplateResponse(
-        "contracts/detail.html",
-        {"request": request, "user": current_user, "contract": contract},
-    )
-
-
-@router.get("/{contract_id}/edit", response_class=HTMLResponse)
-def edit_contract_form(
-    contract_id: int,
-    request: Request,
-    current_user: User = Depends(require_roles(*MANAGERS)),
-    db: Session = Depends(get_db),
-):
-    contract = db.query(Contract).filter(Contract.id == contract_id).first()
-    if not contract:
-        return RedirectResponse(url="/contracts")
-
-    vehicles = db.query(Vehicle).order_by(Vehicle.brand, Vehicle.model).all()
-    drivers = (
-        db.query(Driver)
-        .join(User, Driver.user_id == User.id)
-        .filter(User.is_active == True)
-        .order_by(User.name)
-        .all()
-    )
-    return templates.TemplateResponse(
-        "contracts/form.html",
-        {
-            "request": request,
-            "user": current_user,
-            "contract": contract,
-            "vehicles": vehicles,
-            "drivers": drivers,
-            "statuses": [s.value for s in ContractStatus],
-        },
-    )
-
-
-@router.post("/{contract_id}/edit")
+@router.put("/{contract_id}", response_model=ContractOut)
 def update_contract(
     contract_id: int,
-    vehicle_id: int = Form(...),
-    driver_id: int = Form(...),
-    start_date: str = Form(...),
-    end_date: str = Form(""),
-    contract_status: str = Form(...),
-    notes: str = Form(""),
+    payload: ContractUpdate,
     current_user: User = Depends(require_roles(*MANAGERS)),
     db: Session = Depends(get_db),
 ):
-    from datetime import date
-    contract = db.query(Contract).filter(Contract.id == contract_id).first()
-    if contract:
-        old_vehicle_id = contract.vehicle_id
-        new_status = ContractStatus(contract_status)
+    contract = _get_or_404(contract_id, db)
+    _validate_parties(payload.vehicle_id, payload.driver_id, db)
 
-        contract.vehicle_id = vehicle_id
-        contract.driver_id = driver_id
-        contract.start_date = date.fromisoformat(start_date)
-        contract.end_date = date.fromisoformat(end_date) if end_date else None
-        contract.status = new_status
-        contract.notes = notes or None
+    if payload.end_date and payload.end_date < payload.start_date:
+        raise HTTPException(status_code=400, detail="End date cannot be before the start date.")
 
-        # Update vehicle statuses if contract ended or vehicle changed
-        if new_status != ContractStatus.ACTIVE:
-            old_vehicle = db.query(Vehicle).filter(Vehicle.id == old_vehicle_id).first()
-            if old_vehicle:
-                old_vehicle.status = VehicleStatus.AVAILABLE
+    old_vehicle_id = contract.vehicle_id
 
-        db.commit()
-    return RedirectResponse(url=f"/contracts/{contract_id}", status_code=status.HTTP_302_FOUND)
+    driver_profile = db.query(Driver).filter(Driver.user_id == payload.driver_id).first()
+    for field, value in payload.model_dump().items():
+        setattr(contract, field, value)
+    contract.driver_profile_id = driver_profile.id if driver_profile else None
+
+    # Free the previous vehicle if it is no longer held by this contract
+    if old_vehicle_id != contract.vehicle_id:
+        previous = db.query(Vehicle).filter(Vehicle.id == old_vehicle_id).first()
+        if previous and previous.status == VehicleStatus.IN_USE:
+            previous.status = VehicleStatus.AVAILABLE
+
+    current_vehicle = db.query(Vehicle).filter(Vehicle.id == contract.vehicle_id).first()
+    if current_vehicle:
+        if contract.status == ContractStatus.ACTIVE:
+            current_vehicle.status = VehicleStatus.IN_USE
+        elif current_vehicle.status == VehicleStatus.IN_USE:
+            current_vehicle.status = VehicleStatus.AVAILABLE
+
+    db.commit()
+    db.refresh(contract)
+    return contract
 
 
-@router.post("/{contract_id}/delete")
+@router.delete("/{contract_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_contract(
     contract_id: int,
     current_user: User = Depends(require_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ):
-    contract = db.query(Contract).filter(Contract.id == contract_id).first()
-    if contract:
-        # Free up the vehicle
-        vehicle = db.query(Vehicle).filter(Vehicle.id == contract.vehicle_id).first()
-        if vehicle and vehicle.status == VehicleStatus.IN_USE:
-            vehicle.status = VehicleStatus.AVAILABLE
-        db.delete(contract)
-        db.commit()
-    return RedirectResponse(url="/contracts", status_code=status.HTTP_302_FOUND)
+    contract = _get_or_404(contract_id, db)
+
+    vehicle = db.query(Vehicle).filter(Vehicle.id == contract.vehicle_id).first()
+    if vehicle and vehicle.status == VehicleStatus.IN_USE:
+        vehicle.status = VehicleStatus.AVAILABLE
+
+    db.delete(contract)
+    db.commit()

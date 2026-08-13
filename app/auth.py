@@ -26,6 +26,11 @@ SECRET_KEY = os.getenv("SECRET_KEY", "insecure-default-key")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 480))
 
+COOKIE_NAME = "access_token"
+# Railway serves over HTTPS; local development over plain HTTP. Setting the
+# Secure flag locally would stop the browser from ever storing the cookie.
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1" if os.getenv("RAILWAY_ENVIRONMENT") else "0") == "1"
+
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
@@ -69,11 +74,10 @@ def get_current_user(
 ) -> User:
     """
     Read the JWT from the `access_token` cookie and return the logged-in User.
-    Raises 401 if missing or invalid.
+    Raises 401 if missing or invalid — the frontend redirects to /login itself.
     """
     credentials_exception = HTTPException(
-        status_code=status.HTTP_302_FOUND,
-        headers={"Location": "/login"},
+        status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Not authenticated",
     )
     if not access_token:
