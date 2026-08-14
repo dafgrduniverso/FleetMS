@@ -16,22 +16,24 @@ const BLANK = {
   plate: "",
   brand: "",
   model: "",
-  year: new Date().getFullYear(),
+  vin: "",
+  year: "",
   color: "",
-  fuel_type: "DIESEL",
+  fuel_type: "",
   status: "AVAILABLE",
   current_km: 0,
   notes: "",
 };
 
+/**
+ * Corrects an existing profile. There is no "new vehicle" mode: profiles
+ * are created from the contract that names the car.
+ */
 export default function VehicleForm() {
   const { id } = useParams<{ id: string }>();
-  const isEdit = Boolean(id);
   const navigate = useNavigate();
 
-  const { data: existing, loading, error: loadError } = useFetch<Vehicle>(
-    isEdit ? `/vehicles/${id}` : null,
-  );
+  const { data: existing, loading, error: loadError } = useFetch<Vehicle>(`/vehicles/${id}`);
 
   const [form, setForm] = useState(BLANK);
   const [error, setError] = useState<string | null>(null);
@@ -43,9 +45,10 @@ export default function VehicleForm() {
       plate: existing.plate,
       brand: existing.brand,
       model: existing.model,
-      year: existing.year,
+      vin: existing.vin ?? "",
+      year: existing.year ? String(existing.year) : "",
       color: existing.color ?? "",
-      fuel_type: existing.fuel_type,
+      fuel_type: existing.fuel_type ?? "",
       status: existing.status,
       current_km: existing.current_km,
       notes: existing.notes ?? "",
@@ -64,18 +67,17 @@ export default function VehicleForm() {
       plate: form.plate,
       brand: form.brand,
       model: form.model,
-      year: Number(form.year),
+      vin: form.vin || null,
+      year: form.year ? Number(form.year) : null,
       color: form.color || null,
-      fuel_type: form.fuel_type,
+      fuel_type: form.fuel_type || null,
       current_km: Number(form.current_km),
       notes: form.notes || null,
-      ...(isEdit ? { status: form.status } : {}),
+      status: form.status,
     };
 
     try {
-      const saved = isEdit
-        ? await api.put<Vehicle>(`/vehicles/${id}`, payload)
-        : await api.post<Vehicle>("/vehicles", payload);
+      const saved = await api.put<Vehicle>(`/vehicles/${id}`, payload);
       navigate(`/vehicles/${saved.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the vehicle.");
@@ -84,20 +86,23 @@ export default function VehicleForm() {
     }
   };
 
-  if (isEdit && loading) return <LoadingState />;
-  if (isEdit && loadError) return <ErrorState message={loadError} />;
+  if (loading) return <LoadingState />;
+  if (loadError) return <ErrorState message={loadError} />;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <Link
-        to={isEdit ? `/vehicles/${id}` : "/vehicles"}
+        to={`/vehicles/${id}`}
         className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
       >
         <ArrowLeft className="h-4 w-4" />
         Back
       </Link>
 
-      <PageHeader title={isEdit ? "Edit vehicle" : "New vehicle"} />
+      <PageHeader
+        title="Edit vehicle"
+        description="Fill in or correct what the contract didn't state."
+      />
 
       <Card>
         <CardContent className="pt-5">
@@ -121,11 +126,11 @@ export default function VehicleForm() {
                 <Input
                   id="year"
                   type="number"
-                  required
                   min={1900}
                   max={2100}
+                  placeholder="Unknown"
                   value={form.year}
-                  onChange={(event) => set("year", Number(event.target.value))}
+                  onChange={(event) => set("year", event.target.value)}
                 />
               </div>
 
@@ -159,12 +164,24 @@ export default function VehicleForm() {
               </div>
 
               <div className="space-y-1.5">
+                <Label htmlFor="vin">Chassis (VIN)</Label>
+                <Input
+                  id="vin"
+                  maxLength={32}
+                  placeholder="Unknown"
+                  value={form.vin}
+                  onChange={(event) => set("vin", event.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
                 <Label htmlFor="fuel_type">Fuel type</Label>
                 <Select
                   id="fuel_type"
                   value={form.fuel_type}
                   onChange={(event) => set("fuel_type", event.target.value)}
                 >
+                  <option value="">Unknown</option>
                   {FUEL_TYPES.map((value) => (
                     <option key={value} value={value}>
                       {humanize(value)}
@@ -184,22 +201,20 @@ export default function VehicleForm() {
                 />
               </div>
 
-              {isEdit && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="status">Status</Label>
-                  <Select
-                    id="status"
-                    value={form.status}
-                    onChange={(event) => set("status", event.target.value)}
-                  >
-                    {VEHICLE_STATUSES.map((value) => (
-                      <option key={value} value={value}>
-                        {humanize(value)}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              )}
+              <div className="space-y-1.5">
+                <Label htmlFor="status">Status</Label>
+                <Select
+                  id="status"
+                  value={form.status}
+                  onChange={(event) => set("status", event.target.value)}
+                >
+                  {VEHICLE_STATUSES.map((value) => (
+                    <option key={value} value={value}>
+                      {humanize(value)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -217,7 +232,7 @@ export default function VehicleForm() {
               </Button>
               <Button type="submit" disabled={busy}>
                 {busy && <Spinner />}
-                {isEdit ? "Save changes" : "Create vehicle"}
+                Save changes
               </Button>
             </div>
           </form>

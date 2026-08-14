@@ -324,8 +324,8 @@ function InvitationDialog({
         title={result.email_delivered ? "Invitation sent" : "Invitation prepared"}
         description={
           result.email_delivered
-            ? `${contract.driver?.email} has been asked to choose a vehicle.`
-            : "Email is not configured on this server, so nothing was delivered. Send this link to the driver yourself."
+            ? `The flow has been asked to email ${contract.driver?.email}.`
+            : "No Power Automate flow is configured, so nothing was sent. Pass this link to the driver yourself."
         }
         footer={<Button onClick={close}>Done</Button>}
       >
@@ -359,7 +359,7 @@ function InvitationDialog({
       open={open}
       onClose={close}
       title="Send the invitation"
-      description={`${contract.driver?.name} (${contract.driver?.email}) will be emailed the contract details and a personal link to choose a vehicle.`}
+      description={`Power Automate will email ${contract.driver?.name} (${contract.driver?.email}) the contract details and a personal link to answer it.`}
       footer={
         <>
           <Button variant="outline" onClick={close} disabled={busy}>

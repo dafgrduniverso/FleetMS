@@ -18,6 +18,7 @@ from app.models import (
     FuelType,
     MaintenanceType,
     Role,
+    VehicleSource,
     VehicleStatus,
 )
 
@@ -88,23 +89,35 @@ class UserUpdate(BaseModel):
 # Vehicles
 # ---------------------------------------------------------------------------
 
-class VehicleBase(BaseModel):
+class VehicleUpdate(BaseModel):
+    """
+    Profiles are created from contracts, never by hand — only correcting
+    an existing one goes through the API.
+    """
     plate: str = Field(min_length=1)
     brand: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    year: int = Field(ge=1900, le=2100)
+    vin: Optional[str] = Field(default=None, max_length=32)
+    year: Optional[int] = Field(default=None, ge=1900, le=2100)
     color: Optional[str] = None
-    fuel_type: FuelType
+    fuel_type: Optional[FuelType] = None
     current_km: int = Field(default=0, ge=0)
     notes: Optional[str] = None
-
-
-class VehicleCreate(VehicleBase):
-    pass
-
-
-class VehicleUpdate(VehicleBase):
     status: VehicleStatus
+
+
+class ContractVehicle(BaseModel):
+    """
+    The car named on a contract. Matched to an existing profile by plate;
+    when the plate is new, a profile is created from these fields.
+    """
+    plate: str = Field(min_length=1, max_length=20)
+    brand: str = Field(min_length=1, max_length=50)
+    model: str = Field(min_length=1, max_length=50)
+    vin: Optional[str] = Field(default=None, max_length=32)
+    year: Optional[int] = Field(default=None, ge=1900, le=2100)
+    color: Optional[str] = Field(default=None, max_length=30)
+    fuel_type: Optional[FuelType] = None
 
 
 class VehicleOut(_Out):
@@ -112,12 +125,14 @@ class VehicleOut(_Out):
     plate: str
     brand: str
     model: str
-    year: int
+    vin: Optional[str]
+    year: Optional[int]
     color: Optional[str]
-    fuel_type: FuelType
+    fuel_type: Optional[FuelType]
     status: VehicleStatus
     current_km: int
     notes: Optional[str]
+    source: VehicleSource
     created_at: datetime
 
 
@@ -192,6 +207,9 @@ class ContractCreate(BaseModel):
     title: Optional[str] = Field(default=None, max_length=120)
     #: Left empty when the driver is the one who picks the car.
     vehicle_id: Optional[int] = None
+    #: The car named on the contract itself — typed in or read from the
+    #: PDF. Creates the profile when its plate is one we have not seen.
+    vehicle: Optional[ContractVehicle] = None
     end_date: Optional[date] = None
     selection_deadline: Optional[date] = None
     notes: Optional[str] = None
@@ -268,7 +286,7 @@ class InvitationResult(BaseModel):
     contract: ContractDetailOut
     email_delivered: bool
     email_detail: str
-    #: Returned so a manager can pass the link on by hand when SMTP is off.
+    #: Returned so a manager can pass the link on by hand when no flow is set.
     selection_link: str
 
 
@@ -299,9 +317,9 @@ class OfferVehicleOut(_Out):
     plate: str
     brand: str
     model: str
-    year: int
+    year: Optional[int]
     color: Optional[str]
-    fuel_type: FuelType
+    fuel_type: Optional[FuelType]
     current_km: int
 
 
@@ -317,6 +335,30 @@ class ContractOfferOut(BaseModel):
     notes: Optional[str]
     vehicles: list[OfferVehicleOut]
     selected_vehicle_id: Optional[int]
+
+
+# ---------------------------------------------------------------------------
+# Reading a contract PDF
+# ---------------------------------------------------------------------------
+
+class DocumentScanOut(BaseModel):
+    """
+    What a contract PDF turned out to say. Every field is optional — this
+    is a suggestion to confirm, not a record.
+    """
+    text_found: bool
+    pages: int
+    plate: Optional[str] = None
+    vin: Optional[str] = None
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    year: Optional[int] = None
+    fuel_type: Optional[FuelType] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    found: list[str] = []
+    #: Plain-language summary for the person who uploaded the file.
+    message: str
 
 
 # ---------------------------------------------------------------------------

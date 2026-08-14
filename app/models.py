@@ -131,19 +131,36 @@ class Driver(Base):
     contracts = relationship("Contract", back_populates="driver_profile")
 
 
+class VehicleSource(str, enum.Enum):
+    """Where a vehicle profile came from."""
+    CONTRACT = "CONTRACT"    # named on a contract form
+    DOCUMENT = "DOCUMENT"    # read out of an uploaded contract PDF
+    MANUAL = "MANUAL"        # created by hand, before profiles were derived
+
+
 class Vehicle(Base):
+    """
+    A car's profile.
+
+    Profiles are not maintained by hand: one appears the first time a
+    contract names a plate the system has not seen, whether that plate was
+    typed into the contract form or read out of the contract PDF. The
+    fields a contract does not state stay empty rather than being guessed.
+    """
     __tablename__ = "vehicles"
 
     id = Column(Integer, primary_key=True, index=True)
     plate = Column(String(20), unique=True, nullable=False, index=True)
     brand = Column(String(50), nullable=False)
     model = Column(String(50), nullable=False)
-    year = Column(Integer, nullable=False)
+    vin = Column(String(32), nullable=True, index=True)
+    year = Column(Integer, nullable=True)
     color = Column(String(30), nullable=True)
-    fuel_type = Column(Enum(FuelType), nullable=False)
+    fuel_type = Column(Enum(FuelType), nullable=True)
     status = Column(Enum(VehicleStatus), nullable=False, default=VehicleStatus.AVAILABLE)
     current_km = Column(Integer, default=0)
     notes = Column(Text, nullable=True)
+    source = Column(Enum(VehicleSource), nullable=False, default=VehicleSource.CONTRACT)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     maintenance_records = relationship("MaintenanceRecord", back_populates="vehicle")

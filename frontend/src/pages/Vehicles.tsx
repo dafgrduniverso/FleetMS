@@ -1,20 +1,17 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { VehicleStatusBadge } from "@/components/StatusBadge";
-import { buttonStyles } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/feedback";
-import { useAuth } from "@/context/AuthContext";
 import { useFetch } from "@/lib/useFetch";
 import { formatKm, humanize } from "@/lib/utils";
 import { VEHICLE_STATUSES, type Vehicle } from "@/lib/types";
 
 export default function Vehicles() {
-  const { can } = useAuth();
   const { data, loading, error, reload } = useFetch<Vehicle[]>("/vehicles");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -35,15 +32,7 @@ export default function Vehicles() {
     <div className="space-y-6">
       <PageHeader
         title="Vehicles"
-        description="Every vehicle in the fleet and its current state."
-        actions={
-          can("ADMIN", "FLEET_MANAGER") && (
-            <Link to="/vehicles/new" className={buttonStyles()}>
-              <Plus className="h-4 w-4" />
-              New vehicle
-            </Link>
-          )
-        }
+        description="Every car the company holds a contract for, and its current state."
       />
 
       <Card>
@@ -84,7 +73,7 @@ export default function Vehicles() {
               description={
                 data?.length
                   ? "Try a different search term or status."
-                  : "Add your first vehicle to get started."
+                  : "Profiles appear here as soon as a contract names a car."
               }
             />
           ) : (
@@ -117,7 +106,9 @@ export default function Vehicles() {
                           <span className="text-muted-foreground"> · {vehicle.color}</span>
                         )}
                       </TD>
-                      <TD className="tabular-nums text-muted-foreground">{vehicle.year}</TD>
+                      <TD className="tabular-nums text-muted-foreground">
+                        {vehicle.year ?? "—"}
+                      </TD>
                       <TD className="text-muted-foreground">{humanize(vehicle.fuel_type)}</TD>
                       <TD className="tabular-nums text-muted-foreground">
                         {formatKm(vehicle.current_km)}

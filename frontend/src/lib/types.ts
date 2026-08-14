@@ -64,18 +64,51 @@ export interface User {
   created_at: string;
 }
 
+/** Where a vehicle profile came from. */
+export type VehicleSource = "CONTRACT" | "DOCUMENT" | "MANUAL";
+
 export interface Vehicle {
   id: number;
   plate: string;
   brand: string;
   model: string;
-  year: number;
+  vin: string | null;
+  /** Null when no contract has stated it. */
+  year: number | null;
   color: string | null;
-  fuel_type: FuelType;
+  fuel_type: FuelType | null;
   status: VehicleStatus;
   current_km: number;
   notes: string | null;
+  source: VehicleSource;
   created_at: string;
+}
+
+/** The car named on a contract — matched to a profile by plate. */
+export interface ContractVehicleInput {
+  plate: string;
+  brand: string;
+  model: string;
+  vin: string | null;
+  year: number | null;
+  color: string | null;
+  fuel_type: FuelType | null;
+}
+
+/** What reading a contract PDF turned up. Every field needs confirming. */
+export interface DocumentScan {
+  text_found: boolean;
+  pages: number;
+  plate: string | null;
+  vin: string | null;
+  brand: string | null;
+  model: string | null;
+  year: number | null;
+  fuel_type: FuelType | null;
+  start_date: string | null;
+  end_date: string | null;
+  found: string[];
+  message: string;
 }
 
 export interface Driver {
@@ -156,9 +189,9 @@ export interface OfferVehicle {
   plate: string;
   brand: string;
   model: string;
-  year: number;
+  year: number | null;
   color: string | null;
-  fuel_type: FuelType;
+  fuel_type: FuelType | null;
   current_km: number;
 }
 

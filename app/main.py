@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from app.database import engine
 from app.migrations import run_migrations
 from app.models import Base
-from app.routers import auth, contracts, drivers, maintenance, users, vehicles
+from app.routers import auth, contracts, documents, drivers, maintenance, users, vehicles
 from app.seed import seed_admin
 
 # Create all tables if they don't exist yet
@@ -40,6 +40,7 @@ app.include_router(vehicles.router)
 app.include_router(drivers.router)
 app.include_router(maintenance.router)
 app.include_router(contracts.router)
+app.include_router(documents.router)
 app.include_router(users.router)
 
 

@@ -1,10 +1,11 @@
 """
 Contract API — the end-to-end assignment of a car to a driver.
 
-A contract is created as a DRAFT, then an invitation email goes out to
-the registered user it is for. That email carries the contract details
-and a personal link where they choose their car. Their choice comes back
-for approval, and approval is what finally puts the vehicle in use.
+A contract is created as a DRAFT, then an invitation goes out to the
+registered user it is for — handed to a Power Automate flow, which is
+what actually sends the email. It carries the contract details and a
+personal link where they choose their car. Their choice comes back for
+approval, and approval is what finally puts the vehicle in use.
 
     DRAFT ─send──▶ AWAITING_SELECTION ─driver picks──▶ PENDING_APPROVAL
       ─approve──▶ ACTIVE ─close──▶ EXPIRED
@@ -26,7 +27,6 @@ from sqlalchemy.orm import Session
 from app import emails
 from app.auth import get_current_user, require_roles
 from app.database import get_db
-from app.mailer import MailResult, app_base_url, send_mail
 from app.models import (
     CLOSED_CONTRACT_STATUSES,
     Contract,
@@ -38,8 +38,10 @@ from app.models import (
     Role,
     User,
     Vehicle,
+    VehicleSource,
     VehicleStatus,
 )
+from app.notifier import NotificationResult, app_base_url, build_payload, send
 from app.schemas import (
     CloseRequest,
     ContractAttachmentOut,
@@ -48,6 +50,7 @@ from app.schemas import (
     ContractOfferOut,
     ContractOut,
     ContractUpdate,
+    ContractVehicle,
     DeclineRequest,
     DecisionRequest,
     InvitationRequest,
@@ -182,6 +185,44 @@ def _selectable_vehicles(contract: Contract, db: Session) -> list[Vehicle]:
     return vehicles
 
 
+def normalise_plate(plate: str) -> str:
+    return plate.upper().strip()
+
+
+def resolve_vehicle(named: ContractVehicle, db: Session, source: VehicleSource) -> Vehicle:
+    """
+    Turn the car named on a contract into a profile.
+
+    An existing plate wins — the same car appears on contract after
+    contract, and each one may know a little more about it, so blanks are
+    filled in rather than overwritten. A plate we have never seen becomes
+    a new profile.
+    """
+    plate = normalise_plate(named.plate)
+    vehicle = db.query(Vehicle).filter(Vehicle.plate == plate).first()
+
+    if vehicle is None:
+        vehicle = Vehicle(
+            plate=plate,
+            brand=named.brand.strip(),
+            model=named.model.strip(),
+            vin=(named.vin or None),
+            year=named.year,
+            color=named.color,
+            fuel_type=named.fuel_type,
+            source=source,
+        )
+        db.add(vehicle)
+        db.flush()  # so the contract can reference it in the same commit
+        return vehicle
+
+    for field in ("vin", "year", "color", "fuel_type"):
+        if getattr(vehicle, field) is None and getattr(named, field) is not None:
+            setattr(vehicle, field, getattr(named, field))
+
+    return vehicle
+
+
 def _apply_offer(contract: Contract, vehicle_ids: list[int], db: Session) -> None:
     unique_ids = list(dict.fromkeys(vehicle_ids))
     if not unique_ids:
@@ -215,16 +256,35 @@ def _clear_token(contract: Contract) -> None:
     contract.selection_token_expires_at = None
 
 
-def _notify(db: Session, contract: Contract, built: tuple[str, str, str], to: str) -> MailResult:
-    """Send a follow-up email, recording it on the timeline if it fails."""
-    subject, text_body, html_body = built
-    result = send_mail(to, subject, text_body, html_body)
+def _dispatch(
+    db: Session,
+    contract: Contract,
+    kind: str,
+    message: emails.Message,
+    to: str,
+    link: str,
+) -> NotificationResult:
+    """
+    Hand one message to the Power Automate flow, recording it on the
+    timeline if the flow could not be reached.
+    """
+    result = send(
+        build_payload(
+            kind=kind,
+            to=to,
+            subject=message.subject,
+            text_body=message.text,
+            html_body=message.html,
+            link=link,
+            context=message.context,
+        )
+    )
     if not result.ok:
         _log(
             db,
             contract,
             ContractEventType.INVITATION_FAILED,
-            f"Could not email {to}: {result.detail}",
+            f"Could not notify {to}: {result.detail}",
         )
     return result
 
@@ -282,7 +342,10 @@ def create_contract(
     if payload.end_date and payload.end_date < payload.start_date:
         raise HTTPException(status_code=400, detail="End date cannot be before the start date.")
 
-    fields = payload.model_dump(exclude={"offered_vehicle_ids"})
+    fields = payload.model_dump(exclude={"offered_vehicle_ids", "vehicle"})
+    if payload.vehicle:
+        fields["vehicle_id"] = resolve_vehicle(payload.vehicle, db, VehicleSource.CONTRACT).id
+
     driver_profile = db.query(Driver).filter(Driver.user_id == payload.driver_id).first()
 
     contract = Contract(
@@ -321,7 +384,11 @@ def update_contract(
 
     previous_vehicle_id = contract.vehicle_id
 
-    for field, value in payload.model_dump(exclude={"offered_vehicle_ids"}).items():
+    fields = payload.model_dump(exclude={"offered_vehicle_ids", "vehicle"})
+    if payload.vehicle:
+        fields["vehicle_id"] = resolve_vehicle(payload.vehicle, db, VehicleSource.CONTRACT).id
+
+    for field, value in fields.items():
         setattr(contract, field, value)
     _apply_offer(contract, payload.offered_vehicle_ids, db)
 
@@ -388,26 +455,36 @@ def send_invitation(
     contract.invitation_email = contract.driver.email
 
     link = _selection_link(contract.selection_token)
-    subject, text_body, html_body = emails.build_invitation(
+    message = emails.build_invitation(
         contract=contract,
         vehicles=_selectable_vehicles(contract, db),
         link=link,
         sender=current_user,
         message=payload.message,
     )
-    result = send_mail(contract.driver.email, subject, text_body, html_body)
+    result = send(
+        build_payload(
+            kind="contract_invitation",
+            to=contract.driver.email,
+            subject=message.subject,
+            text_body=message.text,
+            html_body=message.html,
+            link=link,
+            context=message.context,
+        )
+    )
 
     if result.ok:
         note = f"Invitation sent to {contract.driver.email}."
         if result.backend == "console":
-            note += " (SMTP is not configured — the message went to the server log.)"
+            note += " (Power Automate is not configured — the message went to the server log.)"
         _log(db, contract, ContractEventType.INVITATION_SENT, note, actor=current_user)
     else:
         _log(
             db,
             contract,
             ContractEventType.INVITATION_FAILED,
-            f"Sending to {contract.driver.email} failed: {result.detail}",
+            f"The flow could not send to {contract.driver.email}: {result.detail}",
             actor=current_user,
         )
 
@@ -492,13 +569,15 @@ def select_vehicle(
     )
 
     if contract.created_by and contract.created_by.id != current_user.id:
-        _notify(
+        _dispatch(
             db,
             contract,
-            emails.build_selection_notice(
+            kind="contract_vehicle_selected",
+            message=emails.build_selection_notice(
                 contract, _contract_link(contract.id), declined=False, comment=payload.comment
             ),
-            contract.created_by.email,
+            to=contract.created_by.email,
+            link=_contract_link(contract.id),
         )
 
     db.commit()
@@ -562,11 +641,15 @@ def decide(
             actor=current_user,
         )
 
-    _notify(
+    _dispatch(
         db,
         contract,
-        emails.build_decision_notice(contract, _contract_link(contract.id), approved=payload.approve),
-        contract.driver.email,
+        kind="contract_decision",
+        message=emails.build_decision_notice(
+            contract, _contract_link(contract.id), approved=payload.approve
+        ),
+        to=contract.driver.email,
+        link=_contract_link(contract.id),
     )
 
     db.commit()
@@ -827,13 +910,15 @@ def choose_from_offer(
     )
 
     if contract.created_by:
-        _notify(
+        _dispatch(
             db,
             contract,
-            emails.build_selection_notice(
+            kind="contract_vehicle_selected",
+            message=emails.build_selection_notice(
                 contract, _contract_link(contract.id), declined=False, comment=payload.comment
             ),
-            contract.created_by.email,
+            to=contract.created_by.email,
+            link=_contract_link(contract.id),
         )
 
     db.commit()
@@ -856,13 +941,15 @@ def decline_offer(token: str, payload: DeclineRequest, db: Session = Depends(get
     )
 
     if contract.created_by:
-        _notify(
+        _dispatch(
             db,
             contract,
-            emails.build_selection_notice(
+            kind="contract_declined",
+            message=emails.build_selection_notice(
                 contract, _contract_link(contract.id), declined=True, comment=payload.reason
             ),
-            contract.created_by.email,
+            to=contract.created_by.email,
+            link=_contract_link(contract.id),
         )
 
     db.commit()

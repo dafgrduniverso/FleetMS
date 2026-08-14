@@ -76,10 +76,15 @@ export default function VehicleDetail() {
       <Card>
         <CardContent className="grid gap-5 p-5 sm:grid-cols-3 lg:grid-cols-4">
           <Detail label="Status" value={<VehicleStatusBadge status={vehicle.status} />} />
-          <Detail label="Year" value={vehicle.year} />
+          <Detail label="Year" value={vehicle.year ?? "—"} />
           <Detail label="Fuel" value={humanize(vehicle.fuel_type)} />
           <Detail label="Odometer" value={formatKm(vehicle.current_km)} />
           <Detail label="Colour" value={vehicle.color || "—"} />
+          <Detail label="Chassis (VIN)" value={vehicle.vin || "—"} />
+          <Detail
+            label="Profile from"
+            value={vehicle.source === "DOCUMENT" ? "Contract PDF" : humanize(vehicle.source)}
+          />
           <Detail label="Added" value={formatDate(vehicle.created_at)} />
           {vehicle.notes && (
             <div className="sm:col-span-3 lg:col-span-4">

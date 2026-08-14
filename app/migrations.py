@@ -17,7 +17,9 @@ import re
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-from app.models import Contract, ContractEventType, ContractStatus
+from app.models import (
+    Contract, ContractEventType, ContractStatus, Vehicle, VehicleSource
+)
 
 _SAFE_ENUM_VALUE = re.compile(r"[A-Z_]+")
 
@@ -38,6 +40,18 @@ _NEW_CONTRACT_COLUMNS = (
     "closed_at",
 )
 
+#: Added when vehicle profiles stopped being typed in by hand.
+_NEW_VEHICLE_COLUMNS = ("vin", "source")
+
+#: Columns that used to be mandatory. A contract may now name a car whose
+#: year or fuel nobody has stated, and a contract exists before a car is
+#: chosen at all.
+_RELAXED_COLUMNS = (
+    ("contracts", "vehicle_id"),
+    ("vehicles", "year"),
+    ("vehicles", "fuel_type"),
+)
+
 
 def run_migrations(engine: Engine) -> None:
     inspector = inspect(engine)
@@ -46,8 +60,11 @@ def run_migrations(engine: Engine) -> None:
 
     _extend_enum(engine, "contractstatus", ContractStatus)
     _extend_enum(engine, "contracteventtype", ContractEventType)
+    _extend_enum(engine, "vehiclesource", VehicleSource)
     _add_missing_columns(engine, inspector)
-    _make_vehicle_optional(engine)
+
+    for table_name, column_name in _RELAXED_COLUMNS:
+        _drop_not_null(engine, table_name, column_name)
 
 
 # ---------------------------------------------------------------------------
@@ -87,76 +104,115 @@ def _extend_enum(engine: Engine, type_name: str, enum_class) -> None:
 # ---------------------------------------------------------------------------
 
 def _add_missing_columns(engine: Engine, inspector) -> None:
-    existing = {column["name"] for column in inspector.get_columns("contracts")}
-    missing = [name for name in _NEW_CONTRACT_COLUMNS if name not in existing]
-    if not missing:
-        return
+    _add_columns(engine, inspector, Contract.__table__, _NEW_CONTRACT_COLUMNS)
+    _add_columns(engine, inspector, Vehicle.__table__, _NEW_VEHICLE_COLUMNS)
 
     with engine.begin() as connection:
-        for name in missing:
-            column = Contract.__table__.columns[name]
-            column_type = column.type.compile(engine.dialect)
-            connection.execute(text(f"ALTER TABLE contracts ADD COLUMN {name} {column_type}"))
-            print(f"✓ contracts.{name} added")
-
-        # Recreate the unique index the model declares on the token.
+        # Recreate the indexes the models declare on the new columns.
         connection.execute(
             text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_contracts_selection_token "
                 "ON contracts (selection_token)"
             )
         )
+        connection.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_vehicles_vin ON vehicles (vin)")
+        )
+
+    # Rows that predate the column were all typed in by hand.
+    with engine.begin() as connection:
+        connection.execute(
+            text(f"UPDATE vehicles SET source = '{VehicleSource.MANUAL.value}' WHERE source IS NULL")
+        )
+
+
+def _add_columns(engine: Engine, inspector, table, names: tuple[str, ...]) -> None:
+    existing = {column["name"] for column in inspector.get_columns(table.name)}
+    missing = [name for name in names if name not in existing]
+    if not missing:
+        return
+
+    with engine.begin() as connection:
+        for name in missing:
+            column = table.columns[name]
+            # An enum column needs its Postgres type to exist first —
+            # create_all() never made it, because the table was already there.
+            if hasattr(column.type, "create"):
+                column.type.create(bind=connection, checkfirst=True)
+
+            column_type = column.type.compile(engine.dialect)
+            connection.execute(
+                text(f"ALTER TABLE {table.name} ADD COLUMN {name} {column_type}")
+            )
+            print(f"✓ {table.name}.{name} added")
 
 
 # ---------------------------------------------------------------------------
-# contracts.vehicle_id must become nullable
+# Columns that used to be mandatory
 # ---------------------------------------------------------------------------
 
-def _make_vehicle_optional(engine: Engine) -> None:
+_MODEL_TABLES = {"contracts": Contract.__table__, "vehicles": Vehicle.__table__}
+
+
+def _drop_not_null(engine: Engine, table_name: str, column_name: str) -> None:
     """
-    A contract now exists before a car is chosen, so `vehicle_id` has to
-    accept NULL. Postgres can relax the constraint in place; SQLite has to
-    rebuild the table around it.
+    Let a column accept NULL. Postgres relaxes the constraint in place;
+    SQLite cannot, so the table is rebuilt around the new definition.
     """
     inspector = inspect(engine)
-    vehicle_column = next(
-        (c for c in inspector.get_columns("contracts") if c["name"] == "vehicle_id"), None
+    if table_name not in inspector.get_table_names():
+        return
+
+    column = next(
+        (c for c in inspector.get_columns(table_name) if c["name"] == column_name), None
     )
-    if vehicle_column is None or vehicle_column["nullable"]:
+    if column is None or column["nullable"]:
         return
 
     if engine.dialect.name == "postgresql":
         with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE contracts ALTER COLUMN vehicle_id DROP NOT NULL"))
-        print("✓ contracts.vehicle_id is now optional")
+            connection.execute(
+                text(f"ALTER TABLE {table_name} ALTER COLUMN {column_name} DROP NOT NULL")
+            )
+        print(f"✓ {table_name}.{column_name} is now optional")
         return
 
     if engine.dialect.name != "sqlite":
         print(
-            "! contracts.vehicle_id is still NOT NULL and this database cannot be "
+            f"! {table_name}.{column_name} is still NOT NULL and this database cannot be "
             "altered automatically — drop the constraint by hand."
         )
         return
 
-    # SQLite: copy the rows through a freshly created table.
-    old_columns = [c["name"] for c in inspector.get_columns("contracts")]
-    carried = [name for name in old_columns if name in Contract.__table__.columns]
+    _rebuild_sqlite_table(engine, inspector, table_name)
+    print(f"✓ {table_name} rebuilt — {column_name} is now optional")
+
+
+def _rebuild_sqlite_table(engine: Engine, inspector, table_name: str) -> None:
+    """Copy the rows through a freshly created table with the current shape."""
+    table = _MODEL_TABLES[table_name]
+    legacy = f"{table_name}_legacy"
+
+    carried = [c["name"] for c in inspector.get_columns(table_name) if c["name"] in table.columns]
     column_list = ", ".join(carried)
     # Index names are global in SQLite, so the old ones have to go before
     # the rebuilt table tries to claim them.
-    old_indexes = [index["name"] for index in inspector.get_indexes("contracts")]
+    old_indexes = [index["name"] for index in inspector.get_indexes(table_name)]
 
     with engine.begin() as connection:
-        connection.execute(text("ALTER TABLE contracts RENAME TO contracts_legacy"))
+        # Without this pragma SQLite helpfully rewrites every foreign key
+        # that points at this table to follow the rename — which would
+        # leave other tables referencing the copy we are about to drop.
+        connection.execute(text("PRAGMA legacy_alter_table=ON"))
+        connection.execute(text(f"ALTER TABLE {table_name} RENAME TO {legacy}"))
+        connection.execute(text("PRAGMA legacy_alter_table=OFF"))
         for index_name in old_indexes:
             connection.execute(text(f'DROP INDEX IF EXISTS "{index_name}"'))
 
-    Contract.__table__.create(bind=engine)
+    table.create(bind=engine)
 
     with engine.begin() as connection:
         connection.execute(
-            text(f"INSERT INTO contracts ({column_list}) SELECT {column_list} FROM contracts_legacy")
+            text(f"INSERT INTO {table_name} ({column_list}) SELECT {column_list} FROM {legacy}")
         )
-        connection.execute(text("DROP TABLE contracts_legacy"))
-
-    print("✓ contracts table rebuilt — vehicle_id is now optional")
+        connection.execute(text(f"DROP TABLE {legacy}"))

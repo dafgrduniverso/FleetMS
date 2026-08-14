@@ -1,8 +1,12 @@
 """
 Vehicle API.
 
-Admin and Fleet Manager manage the fleet; Finance has read access;
-Employees only ever see the vehicle assigned to them by an active contract.
+There is no endpoint for creating a vehicle: profiles are born from
+contracts — typed into the contract form, or read out of the contract PDF
+— so the fleet list is a record of the cars the company actually has
+paperwork for. Managers can correct a profile or delete an unused one;
+Finance reads; Employees only ever see the car assigned to them by an
+active contract.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,7 +17,7 @@ from app.database import get_db
 from app.models import (
     Contract, ContractStatus, Role, User, Vehicle, contract_offered_vehicles
 )
-from app.schemas import VehicleCreate, VehicleOut, VehicleUpdate
+from app.schemas import VehicleOut, VehicleUpdate
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
 
@@ -54,23 +58,6 @@ def get_vehicle(
     db: Session = Depends(get_db),
 ):
     return _get_or_404(vehicle_id, db)
-
-
-@router.post("", response_model=VehicleOut, status_code=status.HTTP_201_CREATED)
-def create_vehicle(
-    payload: VehicleCreate,
-    current_user: User = Depends(require_roles(*MANAGERS)),
-    db: Session = Depends(get_db),
-):
-    plate = payload.plate.upper().strip()
-    if db.query(Vehicle).filter(Vehicle.plate == plate).first():
-        raise HTTPException(status_code=400, detail="A vehicle with that plate already exists.")
-
-    vehicle = Vehicle(**{**payload.model_dump(), "plate": plate})
-    db.add(vehicle)
-    db.commit()
-    db.refresh(vehicle)
-    return vehicle
 
 
 @router.put("/{vehicle_id}", response_model=VehicleOut)

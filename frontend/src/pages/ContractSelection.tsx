@@ -55,14 +55,15 @@ function VehicleCard({
           {vehicle.brand} {vehicle.model}
         </p>
         <p className="text-sm text-muted-foreground">
-          {vehicle.plate} · {vehicle.year}
-          {vehicle.color ? ` · ${vehicle.color}` : ""}
+          {[vehicle.plate, vehicle.year, vehicle.color].filter(Boolean).join(" · ")}
         </p>
         <p className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <Fuel className="h-3 w-3" />
-            {humanize(vehicle.fuel_type)}
-          </span>
+          {vehicle.fuel_type && (
+            <span className="inline-flex items-center gap-1">
+              <Fuel className="h-3 w-3" />
+              {humanize(vehicle.fuel_type)}
+            </span>
+          )}
           <span className="inline-flex items-center gap-1">
             <Gauge className="h-3 w-3" />
             {formatKm(vehicle.current_km)}

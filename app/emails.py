@@ -1,15 +1,44 @@
 """
 The messages the contract workflow sends.
 
-Each builder returns `(subject, text_body, html_body)`. Everything that
-comes from the database is HTML-escaped before it reaches a template —
-vehicle notes and contract titles are free text typed by users.
+Each builder returns a `Message`: a ready-to-send subject and body for a
+flow that just forwards them, plus a `context` dict carrying the same
+information field by field for a flow that would rather compose the mail
+itself. Everything from the database is HTML-escaped before it reaches a
+template — contract titles and notes are free text typed by users.
 """
 
+from dataclasses import dataclass, field
 from html import escape
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from app.models import Contract, User, Vehicle
+
+
+@dataclass
+class Message:
+    subject: str
+    text: str
+    html: str
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+def _iso(value) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+def _vehicle_context(vehicle: Optional[Vehicle]) -> Optional[dict[str, Any]]:
+    if not vehicle:
+        return None
+    return {
+        "id": vehicle.id,
+        "plate": vehicle.plate,
+        "brand": vehicle.brand,
+        "model": vehicle.model,
+        "year": vehicle.year,
+        "colour": vehicle.color,
+        "fuel_type": vehicle.fuel_type.value if vehicle.fuel_type else None,
+    }
 
 
 def _date(value) -> str:
@@ -17,11 +46,15 @@ def _date(value) -> str:
 
 
 def _vehicle_line(vehicle: Vehicle) -> str:
-    """One vehicle as a single plain-text line."""
-    bits = [f"{vehicle.brand} {vehicle.model} ({vehicle.year})", vehicle.plate]
+    """One vehicle as a single plain-text line, skipping what isn't known."""
+    name = f"{vehicle.brand} {vehicle.model}"
+    if vehicle.year:
+        name += f" ({vehicle.year})"
+    bits = [name, vehicle.plate]
     if vehicle.color:
         bits.append(vehicle.color)
-    bits.append(vehicle.fuel_type.value.title())
+    if vehicle.fuel_type:
+        bits.append(vehicle.fuel_type.value.title())
     return " · ".join(bits)
 
 
@@ -77,7 +110,7 @@ def build_invitation(
     link: str,
     sender: User,
     message: Optional[str] = None,
-) -> tuple[str, str, str]:
+) -> Message:
     """The email that asks a registered user to choose their vehicle."""
     vehicles = list(vehicles)
     label = contract.title or f"Contract #{contract.id}"
@@ -156,7 +189,25 @@ def build_invitation(
         "This link is personal to you — please don't forward it.</p>",
     )
 
-    return subject, "\n".join(text_lines), html
+    return Message(
+        subject=subject,
+        text="\n".join(text_lines),
+        html=html,
+        context={
+            "contract_id": contract.id,
+            "title": label,
+            "driver_name": contract.driver.name,
+            "driver_email": contract.driver.email,
+            "start_date": _iso(contract.start_date),
+            "end_date": _iso(contract.end_date),
+            "selection_deadline": _iso(contract.selection_deadline),
+            "notes": contract.notes,
+            "requested_by": sender.name,
+            "requested_by_email": sender.email,
+            "message": message,
+            "vehicles": [_vehicle_context(vehicle) for vehicle in vehicles],
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +219,7 @@ def build_selection_notice(
     link: str,
     declined: bool,
     comment: Optional[str] = None,
-) -> tuple[str, str, str]:
+) -> Message:
     """Tells the manager who started the contract what the driver did."""
     label = contract.title or f"Contract #{contract.id}"
     who = contract.driver.name
@@ -201,10 +252,23 @@ def build_selection_notice(
         + _button_html(link, "Open the contract"),
     )
 
-    return subject, text, html
+    return Message(
+        subject=subject,
+        text=text,
+        html=html,
+        context={
+            "contract_id": contract.id,
+            "title": label,
+            "driver_name": who,
+            "driver_email": contract.driver.email,
+            "declined": declined,
+            "comment": comment,
+            "vehicle": _vehicle_context(contract.vehicle),
+        },
+    )
 
 
-def build_decision_notice(contract: Contract, link: str, approved: bool) -> tuple[str, str, str]:
+def build_decision_notice(contract: Contract, link: str, approved: bool) -> Message:
     """Tells the driver whether their choice was approved."""
     label = contract.title or f"Contract #{contract.id}"
     vehicle = contract.vehicle
@@ -243,4 +307,19 @@ def build_decision_notice(contract: Contract, link: str, approved: bool) -> tupl
         f"{escape(body_line)}</p>" + _details_html(rows) + _button_html(link, button),
     )
 
-    return subject, text, html
+    return Message(
+        subject=subject,
+        text=text,
+        html=html,
+        context={
+            "contract_id": contract.id,
+            "title": label,
+            "driver_name": contract.driver.name,
+            "driver_email": contract.driver.email,
+            "approved": approved,
+            "comment": contract.decision_comment,
+            "start_date": _iso(contract.start_date),
+            "end_date": _iso(contract.end_date),
+            "vehicle": _vehicle_context(contract.vehicle),
+        },
+    )

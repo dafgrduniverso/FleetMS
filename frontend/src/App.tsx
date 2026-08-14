@@ -90,14 +90,6 @@ export default function App() {
           <Route index element={<Dashboard />} />
 
           <Route path="vehicles" element={<Vehicles />} />
-          <Route
-            path="vehicles/new"
-            element={
-              <Protected roles={MANAGERS}>
-                <VehicleForm />
-              </Protected>
-            }
-          />
           <Route path="vehicles/:id" element={<VehicleDetail />} />
           <Route
             path="vehicles/:id/edit"
