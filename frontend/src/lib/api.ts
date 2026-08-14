@@ -16,9 +16,12 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // Only JSON bodies get the header — a FormData upload needs the browser
+  // to set its own multipart boundary.
+  const isJson = typeof init.body === "string";
   const response = await fetch(`/api${path}`, {
     credentials: "same-origin",
-    headers: init.body ? { "Content-Type": "application/json" } : undefined,
+    headers: isJson ? { "Content-Type": "application/json" } : undefined,
     ...init,
   });
 
@@ -65,4 +68,15 @@ export const api = {
   put: <T>(path: string, body: unknown) =>
     request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+  upload: <T>(path: string, form: FormData) =>
+    request<T>(path, { method: "POST", body: form }),
 };
+
+/**
+ * Downloads are plain links: the cookie rides along automatically and the
+ * server sends `Content-Disposition: attachment`, so the browser saves the
+ * file instead of navigating to it.
+ */
+export function fileUrl(path: string): string {
+  return `/api${path}`;
+}

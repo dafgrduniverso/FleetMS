@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.database import engine
+from app.migrations import run_migrations
 from app.models import Base
 from app.routers import auth, contracts, drivers, maintenance, users, vehicles
 from app.seed import seed_admin
@@ -22,12 +23,18 @@ from app.seed import seed_admin
 # Create all tables if they don't exist yet
 Base.metadata.create_all(bind=engine)
 
+# Bring tables created by an earlier version up to the current shape
+run_migrations(engine)
+
 # Seed the first admin user so the system is usable on first launch
 seed_admin()
 
 app = FastAPI(title="Fleet Management System", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
-# Register the API routers
+# Register the API routers. The public contract-selection routes go first:
+# `/api/contracts/selection/{token}` has to be matched before the contract
+# router claims it as `/api/contracts/{contract_id}`.
+app.include_router(contracts.public_router)
 app.include_router(auth.router)
 app.include_router(vehicles.router)
 app.include_router(drivers.router)

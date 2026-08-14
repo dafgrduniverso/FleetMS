@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_roles
 from app.database import get_db
-from app.models import Contract, ContractStatus, Role, User, Vehicle
+from app.models import (
+    Contract, ContractStatus, Role, User, Vehicle, contract_offered_vehicles
+)
 from app.schemas import VehicleCreate, VehicleOut, VehicleUpdate
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
@@ -33,15 +35,16 @@ def list_vehicles(
     if current_user.role in MANAGERS or current_user.role == Role.FINANCE:
         return db.query(Vehicle).order_by(Vehicle.brand, Vehicle.model).all()
 
-    contract = (
+    contracts = (
         db.query(Contract)
         .filter(
             Contract.driver_id == current_user.id,
             Contract.status == ContractStatus.ACTIVE,
         )
-        .first()
+        .all()
     )
-    return [contract.vehicle] if contract else []
+    # A contract only holds a vehicle once its choice has been approved.
+    return [contract.vehicle for contract in contracts if contract.vehicle]
 
 
 @router.get("/{vehicle_id}", response_model=VehicleOut)
@@ -105,5 +108,13 @@ def delete_vehicle(
             status_code=400,
             detail="Remove this vehicle's contracts and maintenance records first.",
         )
+
+    # The vehicle may still sit on a contract's shortlist of options; those
+    # rows have to go or the delete trips the foreign key.
+    db.execute(
+        contract_offered_vehicles.delete().where(
+            contract_offered_vehicles.c.vehicle_id == vehicle.id
+        )
+    )
     db.delete(vehicle)
     db.commit()

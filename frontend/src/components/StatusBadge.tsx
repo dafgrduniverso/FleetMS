@@ -10,8 +10,12 @@ const VEHICLE_TONES = {
 } as const;
 
 const CONTRACT_TONES = {
+  DRAFT: "neutral",
+  AWAITING_SELECTION: "warning",
+  PENDING_APPROVAL: "info",
   ACTIVE: "success",
   EXPIRED: "neutral",
+  DECLINED: "danger",
   CANCELLED: "danger",
 } as const;
 

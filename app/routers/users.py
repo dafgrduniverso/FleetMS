@@ -29,6 +29,18 @@ def list_users(
     return db.query(User).order_by(User.name).all()
 
 
+@router.get("/assignable", response_model=list[UserOut])
+def list_assignable_users(
+    current_user: User = Depends(require_roles(Role.ADMIN, Role.FLEET_MANAGER)),
+    db: Session = Depends(get_db),
+):
+    """
+    Everyone a contract can be raised for. Fleet managers need this to
+    start a contract, but have no business with the full user admin list.
+    """
+    return db.query(User).filter(User.is_active == True).order_by(User.name).all()
+
+
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user(
     payload: UserCreate,

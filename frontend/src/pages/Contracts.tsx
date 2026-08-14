@@ -62,7 +62,9 @@ export default function Contracts() {
             <EmptyState
               title={data?.length ? "No contracts match that status" : "No contracts yet"}
               description={
-                data?.length ? undefined : "Assign a vehicle to a driver to create the first one."
+                data?.length
+                  ? undefined
+                  : "Create one to invite someone to choose their vehicle."
               }
             />
           ) : (
@@ -70,6 +72,7 @@ export default function Contracts() {
               <Table>
                 <THead>
                   <TR>
+                    <TH>Contract</TH>
                     <TH>Vehicle</TH>
                     <TH>Driver</TH>
                     <TH>Start</TH>
@@ -85,14 +88,19 @@ export default function Contracts() {
                           to={`/contracts/${contract.id}`}
                           className="font-medium underline-offset-4 hover:underline"
                         >
-                          {contract.vehicle
-                            ? `${contract.vehicle.brand} ${contract.vehicle.model}`
-                            : "—"}
+                          {contract.title || `Contract #${contract.id}`}
                         </Link>
-                        {contract.vehicle && (
-                          <div className="text-xs text-muted-foreground">
-                            {contract.vehicle.plate}
-                          </div>
+                      </TD>
+                      <TD>
+                        {contract.vehicle ? (
+                          <>
+                            {contract.vehicle.brand} {contract.vehicle.model}
+                            <div className="text-xs text-muted-foreground">
+                              {contract.vehicle.plate}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">Not chosen yet</span>
                         )}
                       </TD>
                       <TD>{contract.driver?.name ?? "—"}</TD>
