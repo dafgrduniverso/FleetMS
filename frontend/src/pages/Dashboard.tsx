@@ -1,5 +1,13 @@
 import { Link } from "react-router-dom";
-import { CarFront, CheckCircle2, FileText, Route, Wrench } from "lucide-react";
+import {
+  CarFront,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  MailQuestion,
+  Route,
+  Wrench,
+} from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
@@ -56,7 +64,7 @@ export default function Dashboard() {
         description="A snapshot of your fleet right now."
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Total vehicles" value={data.total_vehicles} icon={CarFront} to="/vehicles" />
         <StatCard label="Available" value={data.available} icon={CheckCircle2} to="/vehicles" />
         <StatCard label="In use" value={data.in_use} icon={Route} to="/vehicles" />
@@ -65,6 +73,18 @@ export default function Dashboard() {
           label="Active contracts"
           value={data.active_contracts}
           icon={FileText}
+          to="/contracts"
+        />
+        <StatCard
+          label="Awaiting a choice"
+          value={data.awaiting_selection}
+          icon={MailQuestion}
+          to="/contracts"
+        />
+        <StatCard
+          label="Awaiting approval"
+          value={data.pending_approval}
+          icon={ClipboardCheck}
           to="/contracts"
         />
       </div>

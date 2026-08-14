@@ -1,8 +1,12 @@
 """
 Vehicle API.
 
-Admin and Fleet Manager manage the fleet; Finance has read access;
-Employees only ever see the vehicle assigned to them by an active contract.
+There is no endpoint for creating a vehicle: profiles are born from
+contracts — typed into the contract form, or read out of the contract PDF
+— so the fleet list is a record of the cars the company actually has
+paperwork for. Managers can correct a profile or delete an unused one;
+Finance reads; Employees only ever see the car assigned to them by an
+active contract.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,8 +14,10 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_roles
 from app.database import get_db
-from app.models import Contract, ContractStatus, Role, User, Vehicle
-from app.schemas import VehicleCreate, VehicleOut, VehicleUpdate
+from app.models import (
+    Contract, ContractStatus, Role, User, Vehicle, contract_offered_vehicles
+)
+from app.schemas import VehicleOut, VehicleUpdate
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
 
@@ -33,15 +39,16 @@ def list_vehicles(
     if current_user.role in MANAGERS or current_user.role == Role.FINANCE:
         return db.query(Vehicle).order_by(Vehicle.brand, Vehicle.model).all()
 
-    contract = (
+    contracts = (
         db.query(Contract)
         .filter(
             Contract.driver_id == current_user.id,
             Contract.status == ContractStatus.ACTIVE,
         )
-        .first()
+        .all()
     )
-    return [contract.vehicle] if contract else []
+    # A contract only holds a vehicle once its choice has been approved.
+    return [contract.vehicle for contract in contracts if contract.vehicle]
 
 
 @router.get("/{vehicle_id}", response_model=VehicleOut)
@@ -51,23 +58,6 @@ def get_vehicle(
     db: Session = Depends(get_db),
 ):
     return _get_or_404(vehicle_id, db)
-
-
-@router.post("", response_model=VehicleOut, status_code=status.HTTP_201_CREATED)
-def create_vehicle(
-    payload: VehicleCreate,
-    current_user: User = Depends(require_roles(*MANAGERS)),
-    db: Session = Depends(get_db),
-):
-    plate = payload.plate.upper().strip()
-    if db.query(Vehicle).filter(Vehicle.plate == plate).first():
-        raise HTTPException(status_code=400, detail="A vehicle with that plate already exists.")
-
-    vehicle = Vehicle(**{**payload.model_dump(), "plate": plate})
-    db.add(vehicle)
-    db.commit()
-    db.refresh(vehicle)
-    return vehicle
 
 
 @router.put("/{vehicle_id}", response_model=VehicleOut)
@@ -105,5 +95,13 @@ def delete_vehicle(
             status_code=400,
             detail="Remove this vehicle's contracts and maintenance records first.",
         )
+
+    # The vehicle may still sit on a contract's shortlist of options; those
+    # rows have to go or the delete trips the foreign key.
+    db.execute(
+        contract_offered_vehicles.delete().where(
+            contract_offered_vehicles.c.vehicle_id == vehicle.id
+        )
+    )
     db.delete(vehicle)
     db.commit()

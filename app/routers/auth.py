@@ -75,11 +75,16 @@ def dashboard(
         .limit(5)
         .all()
     )
+    def contracts_in(contract_status: ContractStatus) -> int:
+        return db.query(Contract).filter(Contract.status == contract_status).count()
+
     return DashboardStats(
         total_vehicles=db.query(Vehicle).count(),
         available=db.query(Vehicle).filter(Vehicle.status == VehicleStatus.AVAILABLE).count(),
         in_use=db.query(Vehicle).filter(Vehicle.status == VehicleStatus.IN_USE).count(),
         in_maintenance=db.query(Vehicle).filter(Vehicle.status == VehicleStatus.MAINTENANCE).count(),
-        active_contracts=db.query(Contract).filter(Contract.status == ContractStatus.ACTIVE).count(),
+        active_contracts=contracts_in(ContractStatus.ACTIVE),
+        awaiting_selection=contracts_in(ContractStatus.AWAITING_SELECTION),
+        pending_approval=contracts_in(ContractStatus.PENDING_APPROVAL),
         recent_maintenance=recent,
     )

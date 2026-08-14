@@ -9,6 +9,7 @@ import type { Role } from "@/lib/types";
 import Contracts from "@/pages/Contracts";
 import ContractDetail from "@/pages/ContractDetail";
 import ContractForm from "@/pages/ContractForm";
+import ContractSelection from "@/pages/ContractSelection";
 import Dashboard from "@/pages/Dashboard";
 import Drivers from "@/pages/Drivers";
 import DriverForm from "@/pages/DriverForm";
@@ -75,6 +76,10 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
 
+        {/* Reached from the invitation email — the token in the URL stands
+            in for a session, so this route sits outside the layout. */}
+        <Route path="/contracts/select/:token" element={<ContractSelection />} />
+
         <Route
           element={
             <Protected>
@@ -85,14 +90,6 @@ export default function App() {
           <Route index element={<Dashboard />} />
 
           <Route path="vehicles" element={<Vehicles />} />
-          <Route
-            path="vehicles/new"
-            element={
-              <Protected roles={MANAGERS}>
-                <VehicleForm />
-              </Protected>
-            }
-          />
           <Route path="vehicles/:id" element={<VehicleDetail />} />
           <Route
             path="vehicles/:id/edit"
